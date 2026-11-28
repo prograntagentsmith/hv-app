@@ -32,6 +32,10 @@ button.b{min-height:44px;border:1px solid var(--line);background:var(--surface);
 button.b:hover{border-color:var(--accent)}
 button.b.end{border-color:color-mix(in srgb,var(--crit) 50%,transparent);color:var(--crit)}
 button.b[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 18%,var(--surface))}
+.rychle{display:flex;gap:8px;overflow-x:auto;padding:2px 0 4px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.rychle::-webkit-scrollbar{display:none}
+.rychle button.b{flex:0 0 auto;min-height:40px;border-radius:999px;font-weight:600}
+.rychle button.b[disabled]{opacity:.5;cursor:default}
 .log{flex:1;min-height:200px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px;display:flex;flex-direction:column;gap:10px}
 .m{max-width:88%;padding:9px 12px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .m.u{align-self:flex-end;background:var(--accent);color:var(--accent-ink);border-bottom-right-radius:4px}
@@ -61,6 +65,13 @@ a{color:var(--accent)}
       <button class="b end" id="end" disabled>Ukončiť rozhovor</button>
     </div>
   </div>
+  <nav class="rychle" id="rychle" aria-label="Rýchle otázky">
+    <button class="b" data-q="volat" disabled>Koho volať dnes</button>
+    <button class="b" data-q="brief" disabled>Brief obce</button>
+    <button class="b" data-q="ranny" disabled>Ranný prehľad</button>
+    <button class="b" data-q="uzavierky" disabled>Uzávierky výziev</button>
+    <button class="b" data-q="ulohy" disabled>Moje úlohy</button>
+  </nav>
   <div class="log" id="log" aria-live="polite" aria-label="Prepis rozhovoru"><div class="m t">Tu sa zobrazí prepis rozhovoru. Opýtaj sa na obec, výzvy alebo úlohy.</div></div>
   <form id="form" autocomplete="off"><input id="q" placeholder="Napíš otázku…" aria-label="Otázka"><button class="b" type="submit">Poslať</button></form>
   <div class="foot"><span id="sp"></span><span>Hlas v tejto verzii len číta. Nič nezapisuje ani neposiela.</span></div>
@@ -70,7 +81,14 @@ a{color:var(--accent)}
 const BRANA = "https://script.google.com/macros/s/AKfycbx_lAuiMDT16_j7zdHGLw5xiNW13GD4gihze4L78cNbSANG2ueq_OuKocsIXP4MQGs/exec";
 const ZDROJ_ORIGIN = /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/;
 const $ = id => document.getElementById(id);
-const st = { pc:null, dc:null, mic:null, audio:null, token:null, rel:null, start:0, tools:0, textMode:false, ended:false, timer:null, ai:{}, ui:{}, pending:new Set(), idToken:null, kontext:null };
+const RYCHLE = {
+  volat: "Koho mám dnes volať? Daj mi päť až osem obcí podľa poradia, termínov a stavu v obchodných príležitostiach a ku každej jednu vetu, prečo práve teraz.",
+  brief: null,
+  ranny: "Daj mi ranný prehľad: uzávierky výziev, ktoré riešime, v najbližších štrnástich dňoch, moje úlohy po termíne a príležitosti s ďalším krokom na dnes alebo zajtra.",
+  uzavierky: "Aké uzávierky výziev, ktoré riešime, sú v najbližších tridsiatich dňoch? Zoraď ich podľa dátumu.",
+  ulohy: "Aké mám otvorené úlohy? Najprv tie po termíne."
+};
+const st = { queue:[], pc:null, dc:null, mic:null, audio:null, token:null, rel:null, start:0, tools:0, textMode:false, ended:false, timer:null, ai:{}, ui:{}, pending:new Set(), idToken:null, kontext:null };
 
 function setStatus(t){ $("status").textContent = t || ""; }
 function line(cls, text, id){
@@ -104,6 +122,7 @@ function init(){
     try { window.opener = null; } catch (_) {}
     if (st.kontext && (st.kontext.nazov || st.kontext.ico)){ $("ctx").hidden = false; $("ctx").textContent = "Obec: " + (st.kontext.nazov || st.kontext.ico); }
     $("orb").disabled = false; $("orb").textContent = "Začať rozhovor";
+    document.querySelectorAll("#rychle button").forEach(b => b.disabled = false);
     $("kto").textContent = "Klikni na tlačidlo a povoľ mikrofón";
   };
   window.addEventListener("message", naSpravu);
@@ -124,6 +143,7 @@ async function start(){
   catch (e){ $("orb").textContent = "Nepripojené"; return fail(navigator.onLine ? "Brána neodpovedá (" + e.message + "). Skús to o chvíľu znova z aplikácie." : "Nie si pripojený na internet."); }
   if (!rel || !rel.ok){ $("orb").textContent = "Nepripojené"; return fail((rel && rel.chyba) || "Prístup sa nepodarilo overiť."); }
   st.token = rel.token; st.rel = rel; st.idToken = null;
+  brana("predhrej").catch(() => {});
   $("kto").textContent = (rel.rola === "Gregi" ? "Rola: Gregi" : "Rola: Szabsung") + " · " + rel.relacia;
   $("sp").textContent = rel.spotreba || "";
   setStatus("Povoľ mikrofón…");
@@ -138,7 +158,8 @@ async function start(){
     const dc = pc.createDataChannel("oai-events"); st.dc = dc;
     dc.onmessage = e => { try { onEvent(JSON.parse(e.data)); } catch (err) { console.warn(err); } };
     dc.onopen = () => { setStatus("Počúvam. Hovor."); $("orb").classList.add("live"); $("orb").textContent = "Počúvam"; ["mute","text","end"].forEach(i => $(i).disabled = false);
-      line("t", "Rozhovor beží · najviac " + (rel.maxMinut || 10) + " minút"); };
+      line("t", "Rozhovor beží · najviac " + (rel.maxMinut || 10) + " minút");
+      const q = st.queue.splice(0); q.forEach(posli); };
     pc.onconnectionstatechange = () => { if (["failed","disconnected"].includes(pc.connectionState) && !st.ended){ fail("Spojenie sa prerušilo" + (navigator.onLine ? "." : " – chýba internet.") + " Otvor ho znova z aplikácie."); stop("spojenie"); } };
     const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
     const r = await fetch("https://api.openai.com/v1/realtime/calls", { method:"POST", body:offer.sdp, headers:{ Authorization:"Bearer " + rel.ek, "Content-Type":"application/sdp" } });
@@ -188,8 +209,22 @@ $("text").onclick = () => {
   if (st.dc && st.dc.readyState === "open") st.dc.send(JSON.stringify({ type:"session.update", session:{ type:"realtime", output_modalities:[st.textMode ? "text" : "audio"] } }));
   if (st.textMode) $("q").focus(); setStatus(st.textMode ? "Textový režim: odpovede píše." : "Počúvam. Hovor.");
 };
-$("form").onsubmit = e => { e.preventDefault(); const q = $("q").value.trim(); if (!q || !st.dc || st.dc.readyState !== "open") return; $("q").value = "";
-  line("u", q); st.dc.send(JSON.stringify({ type:"conversation.item.create", item:{ type:"message", role:"user", content:[{ type:"input_text", text:q }] } })); st.dc.send(JSON.stringify({ type:"response.create" })); setStatus("Rozmýšľam…"); };
+function posli(q){
+  line("u", q); st.dc.send(JSON.stringify({ type:"conversation.item.create", item:{ type:"message", role:"user", content:[{ type:"input_text", text:q }] } })); st.dc.send(JSON.stringify({ type:"response.create" })); setStatus("Rozmýšľam…");
+}
+$("form").onsubmit = e => { e.preventDefault(); const q = $("q").value.trim(); if (!q || !st.dc || st.dc.readyState !== "open") return; $("q").value = ""; posli(q); };
+$("rychle").onclick = e => {
+  const b = e.target.closest("button[data-q]"); if (!b || b.disabled || st.ended) return;
+  let q = RYCHLE[b.dataset.q];
+  if (b.dataset.q === "brief"){
+    const k = st.kontext || {};
+    q = (k.nazov || k.ico)
+      ? "Priprav ma na hovor s obcou " + (k.nazov || "") + (k.okres ? ", okres " + k.okres : "") + (k.ico ? ", IČO " + k.ico : "") + ": starosta, posledný kontakt a výsledok, otvorené príležitosti a výzva, ktorú riešime, platnosť PHRSR a KPSS, čo získali susedné obce a odporúčaný krok."
+      : "Priprav ma na hovor s obcou. Opýtaj sa ma, s ktorou, a potom mi povedz: starosta, posledný kontakt a výsledok, otvorené príležitosti a výzva, ktorú riešime, platnosť PHRSR a KPSS, čo získali susedné obce a odporúčaný krok.";
+  }
+  if (st.dc && st.dc.readyState === "open") posli(q);
+  else { st.queue.push(q); if (!st.pc) start(); }
+};
 $("end").onclick = () => stop("pouzivatel");
 function stop(dovod){
   if (st.ended) return; st.ended = true; clearTimeout(st.timer);
@@ -197,6 +232,7 @@ function stop(dovod){
   if (st.mic) st.mic.getTracks().forEach(t => t.stop());
   if (st.audio) st.audio.srcObject = null;
   ["mute","text","end"].forEach(i => $(i).disabled = true); $("form").classList.remove("on");
+  document.querySelectorAll("#rychle button").forEach(b => b.disabled = true);
   $("orb").classList.remove("live","speak"); $("orb").disabled = true; $("orb").textContent = "Ukončené";
   setStatus("Rozhovor je ukončený. Nový spustíš z aplikácie.");
   if (st.token) brana("koniec", { dovod, sekundy: st.start ? Math.round((Date.now() - st.start) / 1000) : 0, nastrojov: st.tools }, dovod === "zatvorenie").catch(() => {});
