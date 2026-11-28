@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://script.google.com https://script.googleusercontent.com https://api.openai.com; media-src blob: mediastream:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex, nofollow">
+<title>Hlas</title>
+<style>
+:root{--bg:#0f1716;--surface:#172220;--sunk:#13201e;--ink:#e8efed;--muted:#9aaba7;--line:rgba(232,239,237,.12);--accent:#4cc0b3;--accent-ink:#06211e;--crit:#ff8a80;--crit-soft:rgba(255,138,128,.12);--warn:#f0b955;--ok:#6fd296;--r:16px;color-scheme:dark}
+@media (prefers-color-scheme:light){:root{--bg:#f4f7f5;--surface:#fff;--sunk:#ecf1ef;--ink:#14211f;--muted:#5b6a67;--line:rgba(20,33,31,.12);--accent:#0d6b63;--accent-ink:#fff;--crit:#b3261e;--crit-soft:rgba(179,38,30,.08);--warn:#9a6200;--ok:#1b7a45;color-scheme:light}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15.5px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.app{max-width:760px;margin:0 auto;min-height:100%;display:flex;flex-direction:column;padding:16px 16px calc(16px + env(safe-area-inset-bottom));gap:12px}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+h1{margin:0;font-size:20px;letter-spacing:-.01em}
+.sub{color:var(--muted);font-size:13px}
+.chip{display:inline-flex;gap:6px;align-items:center;border-radius:999px;padding:4px 10px;background:color-mix(in srgb,var(--accent) 16%,transparent);font-size:13px;font-weight:600}
+.stage{display:flex;flex-direction:column;align-items:center;gap:10px;padding:18px 0 6px}
+.orb{width:132px;height:132px;border-radius:50%;border:0;cursor:pointer;background:radial-gradient(circle at 35% 30%,color-mix(in srgb,var(--accent) 70%,#fff),var(--accent) 55%,color-mix(in srgb,var(--accent) 55%,#000));color:var(--accent-ink);font:700 15px/1.2 inherit;box-shadow:0 14px 40px -12px color-mix(in srgb,var(--accent) 70%,transparent);transition:transform .2s}
+.orb:active{transform:scale(.97)}
+.orb[disabled]{opacity:.55;cursor:progress}
+.orb.live{animation:pulse 1.6s infinite ease-in-out}
+.orb.speak{animation:pulse .7s infinite ease-in-out}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 45%,transparent)}50%{box-shadow:0 0 0 18px transparent}}
+@media (prefers-reduced-motion:reduce){.orb.live,.orb.speak{animation:none}}
+.status{min-height:22px;color:var(--muted);font-size:14px;text-align:center}
+.ctrl{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+button.b{min-height:44px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:12px;padding:0 14px;font:600 14px inherit;cursor:pointer}
+button.b:hover{border-color:var(--accent)}
+button.b.end{border-color:color-mix(in srgb,var(--crit) 50%,transparent);color:var(--crit)}
+button.b[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 18%,var(--surface))}
+.log{flex:1;min-height:200px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px;display:flex;flex-direction:column;gap:10px}
+.m{max-width:88%;padding:9px 12px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.m.u{align-self:flex-end;background:var(--accent);color:var(--accent-ink);border-bottom-right-radius:4px}
+.m.a{align-self:flex-start;background:var(--sunk);border-bottom-left-radius:4px}
+.m.t{align-self:center;background:none;color:var(--muted);font-size:12.5px;padding:0}
+.m.e{align-self:stretch;background:var(--crit-soft);color:var(--crit);max-width:none}
+.m.p{opacity:.65}
+form{display:none;gap:8px}
+form.on{display:flex}
+form input{flex:1;min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 12px;font:inherit}
+.foot{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div><h1>Hlasový asistent</h1><div class="sub" id="kto">Overujem prístup…</div></div>
+    <span class="chip" id="ctx" hidden></span>
+  </header>
+  <div class="stage">
+    <button class="orb" id="orb" disabled aria-describedby="status">Pripravujem…</button>
+    <div class="status" id="status" role="status" aria-live="polite"></div>
+    <div class="ctrl">
+      <button class="b" id="mute" aria-pressed="false" disabled>Stlmiť mikrofón</button>
+      <button class="b" id="text" aria-pressed="false" disabled>Písať namiesto hovorenia</button>
+      <button class="b end" id="end" disabled>Ukončiť rozhovor</button>
+    </div>
+  </div>
+  <div class="log" id="log" aria-live="polite" aria-label="Prepis rozhovoru"><div class="m t">Tu sa zobrazí prepis rozhovoru. Opýtaj sa na obec, výzvy alebo úlohy.</div></div>
+  <form id="form" autocomplete="off"><input id="q" placeholder="Napíš otázku…" aria-label="Otázka"><button class="b" type="submit">Poslať</button></form>
+  <div class="foot"><span id="sp"></span><span>Hlas v tejto verzii len číta. Nič nezapisuje ani neposiela.</span></div>
+</div>
+<script>
+"use strict";
+const BRANA = "https://script.google.com/macros/s/AKfycbx_lAuiMDT16_j7zdHGLw5xiNW13GD4gihze4L78cNbSANG2ueq_OuKocsIXP4MQGs/exec";
+const ZDROJ_ORIGIN = /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/;
+const $ = id => document.getElementById(id);
+const st = { pc:null, dc:null, mic:null, audio:null, token:null, rel:null, start:0, tools:0, textMode:false, ended:false, timer:null, ai:{}, ui:{}, pending:new Set(), idToken:null, kontext:null };
+
+function setStatus(t){ $("status").textContent = t || ""; }
+function line(cls, text, id){
+  let el = id && document.querySelector('[data-id="'+CSS.escape(id)+'"]');
+  if (!el){ el = document.createElement("div"); if (id) el.dataset.id = id; $("log").appendChild(el); }
+  el.className = "m " + cls; el.textContent = text; $("log").scrollTop = $("log").scrollHeight; return el;
+}
+function fail(t, sTextom){
+  line("e", t);
+  if (sTextom !== false) line("t", "Textového asistenta nájdeš v aplikácii.");
+}
+async function brana(op, data, beacon){
+  const body = JSON.stringify(Object.assign({ op, token: st.token }, data || {}));
+  if (beacon && navigator.sendBeacon){ navigator.sendBeacon(BRANA, new Blob([body], { type:"text/plain;charset=utf-8" })); return null; }
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 25000);
+  try {
+    const r = await fetch(BRANA, { method:"POST", body, headers:{ "Content-Type":"text/plain;charset=utf-8" }, redirect:"follow", signal:ctl.signal, credentials:"omit" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return await r.json();
+  } finally { clearTimeout(tm); }
+}
+
+function init(){
+  if (!window.RTCPeerConnection || !navigator.mediaDevices){ fail("Tento prehliadač nepodporuje hlasový režim. Použi Chrome na Androide alebo počítači."); return; }
+  const op = window.opener;
+  if (!op){ bezPristupu(); return; }
+  const naSpravu = e => {
+    if (e.source !== op || !ZDROJ_ORIGIN.test(e.origin) || !e.data || e.data.t !== "hv-token" || !e.data.idToken) return;
+    window.removeEventListener("message", naSpravu);
+    st.idToken = e.data.idToken; st.kontext = e.data.kontext || null;
+    try { window.opener = null; } catch (_) {}
+    if (st.kontext && (st.kontext.nazov || st.kontext.ico)){ $("ctx").hidden = false; $("ctx").textContent = "Obec: " + (st.kontext.nazov || st.kontext.ico); }
+    $("orb").disabled = false; $("orb").textContent = "Začať rozhovor";
+    $("kto").textContent = "Klikni na tlačidlo a povoľ mikrofón";
+  };
+  window.addEventListener("message", naSpravu);
+  try { op.postMessage("hv-ready", "*"); } catch (_) { bezPristupu(); return; }
+  setTimeout(() => { if (!st.idToken) bezPristupu(); }, 15000);
+}
+function bezPristupu(){
+  if (st.idToken) return;
+  $("kto").textContent = "Chýba prístup"; $("orb").textContent = "Bez prístupu";
+  fail("Otvor tlačidlom v aplikácii. Priamy odkaz nefunguje.");
+}
+async function start(){
+  if (st.pc) return;
+  $("orb").disabled = true; $("orb").textContent = "Pripájam…"; setStatus("Overujem prístup v bráne…");
+  let rel;
+  if (!st.idToken) return bezPristupu();
+  try { rel = await brana("relacia", { idToken: st.idToken, kontext: st.kontext }); }
+  catch (e){ $("orb").textContent = "Nepripojené"; return fail(navigator.onLine ? "Brána neodpovedá (" + e.message + "). Skús to o chvíľu znova z aplikácie." : "Nie si pripojený na internet."); }
+  if (!rel || !rel.ok){ $("orb").textContent = "Nepripojené"; return fail((rel && rel.chyba) || "Prístup sa nepodarilo overiť."); }
+  st.token = rel.token; st.rel = rel; st.idToken = null;
+  $("kto").textContent = (rel.rola === "Gregi" ? "Rola: Gregi" : "Rola: Szabsung") + " · " + rel.relacia;
+  $("sp").textContent = rel.spotreba || "";
+  setStatus("Povoľ mikrofón…");
+  try { st.mic = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } }); }
+  catch (e){ $("orb").textContent = "Bez mikrofónu"; return fail("Mikrofón nie je povolený (" + e.name + "). Povoľ ho v nastaveniach prehliadača alebo píš otázky v textovom asistentovi."); }
+  setStatus("Spájam…");
+  try {
+    const pc = new RTCPeerConnection(); st.pc = pc;
+    st.audio = new Audio(); st.audio.autoplay = true;
+    pc.ontrack = e => { st.audio.srcObject = e.streams[0]; };
+    st.mic.getTracks().forEach(t => pc.addTrack(t, st.mic));
+    const dc = pc.createDataChannel("oai-events"); st.dc = dc;
+    dc.onmessage = e => { try { onEvent(JSON.parse(e.data)); } catch (err) { console.warn(err); } };
+    dc.onopen = () => { setStatus("Počúvam. Hovor."); $("orb").classList.add("live"); $("orb").textContent = "Počúvam"; ["mute","text","end"].forEach(i => $(i).disabled = false);
+      line("t", "Rozhovor beží · najviac " + (rel.maxMinut || 10) + " minút"); };
+    pc.onconnectionstatechange = () => { if (["failed","disconnected"].includes(pc.connectionState) && !st.ended){ fail("Spojenie sa prerušilo" + (navigator.onLine ? "." : " – chýba internet.") + " Otvor ho znova z aplikácie."); stop("spojenie"); } };
+    const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+    const r = await fetch("https://api.openai.com/v1/realtime/calls", { method:"POST", body:offer.sdp, headers:{ Authorization:"Bearer " + rel.ek, "Content-Type":"application/sdp" } });
+    if (!r.ok) throw new Error("OpenAI " + r.status);
+    await pc.setRemoteDescription({ type:"answer", sdp: await r.text() });
+    st.start = Date.now();
+    st.timer = setTimeout(() => { line("t", "Uplynul časový limit rozhovoru."); stop("limit"); }, (rel.maxMinut || 10) * 60000);
+  } catch (e){ fail("Hlasové spojenie sa nepodarilo nadviazať (" + e.message + ")."); stop("chyba-spojenia"); }
+}
+
+function onEvent(ev){
+  const t = ev.type;
+  if (t === "input_audio_buffer.speech_started"){ setStatus("Počúvam…"); $("orb").classList.remove("speak"); }
+  else if (t === "input_audio_buffer.speech_stopped"){ setStatus("Rozmýšľam…"); }
+  else if (t === "conversation.item.input_audio_transcription.delta"){ st.ui[ev.item_id] = (st.ui[ev.item_id] || "") + (ev.delta || ""); line("u p", st.ui[ev.item_id], "u" + ev.item_id); }
+  else if (t === "conversation.item.input_audio_transcription.completed"){ line("u", ev.transcript || st.ui[ev.item_id] || "…", "u" + ev.item_id); }
+  else if (t === "response.output_audio_transcript.delta" || t === "response.audio_transcript.delta" || t === "response.output_text.delta" || t === "response.text.delta"){
+    st.ai[ev.item_id] = (st.ai[ev.item_id] || "") + (ev.delta || ""); line("a", st.ai[ev.item_id], "a" + ev.item_id); $("orb").classList.add("speak"); setStatus("Odpovedá…");
+  }
+  else if (t === "response.done") onResponseDone(ev.response || {});
+  else if (t === "error"){ console.warn(ev); line("e", "Chyba hlasovej služby: " + ((ev.error && ev.error.message) || "neznáma")); }
+}
+async function onResponseDone(resp){
+  $("orb").classList.remove("speak"); setStatus(st.textMode ? "Napíš ďalšiu otázku." : "Počúvam. Hovor.");
+  if (resp.usage){ brana("spotreba", { usage: resp.usage }).then(o => { if (o && o.spotreba) $("sp").textContent = o.spotreba; if (o && o.stop){ line("t", "Mesačný strop hlasu je vyčerpaný."); stop("strop"); } }).catch(() => {}); }
+  const calls = (resp.output || []).filter(o => o.type === "function_call" && o.status !== "incomplete" && !st.pending.has(o.call_id));
+  if (!calls.length) return;
+  setStatus("Hľadám v údajoch…");
+  for (const c of calls){
+    st.pending.add(c.call_id); st.tools++;
+    let args = {}; try { args = JSON.parse(c.arguments || "{}"); } catch (_) {}
+    let out;
+    try { const o = await brana("nastroj", { meno: c.name, args, callId: c.call_id }); out = o ? o.vysledok : '{"chyba":"Brána neodpovedala."}'; }
+    catch (e){ out = JSON.stringify({ chyba: "Brána neodpovedala (" + e.message + "). Povedz to používateľovi; nič sa nezapísalo." }); }
+    if (st.ended) return;
+    st.dc.send(JSON.stringify({ type:"conversation.item.create", item:{ type:"function_call_output", call_id:c.call_id, output: typeof out === "string" ? out : JSON.stringify(out) } }));
+  }
+  st.dc.send(JSON.stringify({ type:"response.create" }));
+}
+
+function setMic(on){ if (st.mic) st.mic.getAudioTracks().forEach(t => t.enabled = on); }
+$("orb").onclick = () => { if (!st.pc) start(); };
+$("mute").onclick = () => { const m = $("mute").getAttribute("aria-pressed") !== "true"; $("mute").setAttribute("aria-pressed", m); $("mute").textContent = m ? "Zapnúť mikrofón" : "Stlmiť mikrofón"; setMic(!m); setStatus(m ? "Mikrofón je stlmený." : "Počúvam. Hovor."); };
+$("text").onclick = () => {
+  st.textMode = !st.textMode; $("text").setAttribute("aria-pressed", st.textMode); $("text").textContent = st.textMode ? "Prepnúť na hlas" : "Písať namiesto hovorenia";
+  $("form").classList.toggle("on", st.textMode); setMic(!st.textMode && $("mute").getAttribute("aria-pressed") !== "true");
+  if (st.dc && st.dc.readyState === "open") st.dc.send(JSON.stringify({ type:"session.update", session:{ type:"realtime", output_modalities:[st.textMode ? "text" : "audio"] } }));
+  if (st.textMode) $("q").focus(); setStatus(st.textMode ? "Textový režim: odpovede píše." : "Počúvam. Hovor.");
+};
+$("form").onsubmit = e => { e.preventDefault(); const q = $("q").value.trim(); if (!q || !st.dc || st.dc.readyState !== "open") return; $("q").value = "";
+  line("u", q); st.dc.send(JSON.stringify({ type:"conversation.item.create", item:{ type:"message", role:"user", content:[{ type:"input_text", text:q }] } })); st.dc.send(JSON.stringify({ type:"response.create" })); setStatus("Rozmýšľam…"); };
+$("end").onclick = () => stop("pouzivatel");
+function stop(dovod){
+  if (st.ended) return; st.ended = true; clearTimeout(st.timer);
+  try { st.dc && st.dc.close(); } catch (_) {} try { st.pc && st.pc.close(); } catch (_) {}
+  if (st.mic) st.mic.getTracks().forEach(t => t.stop());
+  if (st.audio) st.audio.srcObject = null;
+  ["mute","text","end"].forEach(i => $(i).disabled = true); $("form").classList.remove("on");
+  $("orb").classList.remove("live","speak"); $("orb").disabled = true; $("orb").textContent = "Ukončené";
+  setStatus("Rozhovor je ukončený. Nový spustíš z aplikácie.");
+  if (st.token) brana("koniec", { dovod, sekundy: st.start ? Math.round((Date.now() - st.start) / 1000) : 0, nastrojov: st.tools }, dovod === "zatvorenie").catch(() => {});
+}
+window.addEventListener("pagehide", () => stop("zatvorenie"));
+window.addEventListener("offline", () => { if (st.pc && !st.ended) line("e", "Výpadok internetu. Ak sa spojenie neobnoví, rozhovor sa ukončí."); });
+init();
+</script>
+</body>
+</html>
