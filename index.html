@@ -150,6 +150,7 @@ async function start(){
   try { st.mic = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } }); }
   catch (e){ $("orb").textContent = "Bez mikrofónu"; return fail("Mikrofón nie je povolený (" + e.name + "). Povoľ ho v nastaveniach prehliadača alebo píš otázky v textovom asistentovi."); }
   setStatus("Spájam…");
+  if (rel.rezim === "live") return startLive(rel);
   try {
     const pc = new RTCPeerConnection(); st.pc = pc;
     st.audio = new Audio(); st.audio.autoplay = true;
@@ -168,6 +169,67 @@ async function start(){
     st.start = Date.now();
     st.timer = setTimeout(() => { line("t", "Uplynul časový limit rozhovoru."); stop("limit"); }, (rel.maxMinut || 10) * 60000);
   } catch (e){ fail("Hlasové spojenie sa nepodarilo nadviazať (" + e.message + ")."); stop("chyba-spojenia"); }
+}
+
+/* Režim live: GPT-Live (hlas) + backend s nástrojmi. SDP ponuku odovzdá brána, kľúč ostáva na serveri. */
+async function startLive(rel){
+  try {
+    const pc = new RTCPeerConnection(); st.pc = pc;
+    st.audio = new Audio(); st.audio.autoplay = true;
+    pc.ontrack = e => { st.audio.srcObject = e.streams[0]; };
+    st.mic.getTracks().forEach(t => pc.addTrack(t, st.mic));
+    const dc = pc.createDataChannel("oai-events"); st.dc = dc;
+    dc.onmessage = e => { try { onLive(JSON.parse(e.data)); } catch (err) { console.warn(err); } };
+    pc.onconnectionstatechange = () => { if (["failed","disconnected"].includes(pc.connectionState) && !st.ended){ fail("Spojenie sa prerušilo" + (navigator.onLine ? "." : " – chýba internet.") + " Otvor ho znova z aplikácie."); stop("spojenie"); } };
+    const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+    const o = await brana("live", { sdp: offer.sdp });
+    if (!o || !o.ok || !o.sdp) throw new Error((o && o.chyba) || "brána nevrátila spojenie");
+    await pc.setRemoteDescription({ type:"answer", sdp: o.sdp });
+    st.start = Date.now();
+    st.timer = setTimeout(() => { line("t", "Uplynul časový limit rozhovoru."); stop("limit"); }, (rel.maxMinut || 10) * 60000);
+  } catch (e){ fail("Hlasové spojenie sa nepodarilo nadviazať (" + e.message + ")."); stop("chyba-spojenia"); }
+}
+function liveReady(){
+  if (st.ready) return; st.ready = true;
+  setStatus("Počúvam. Hovor."); $("orb").classList.add("live"); $("orb").textContent = "Počúvam"; ["mute","text","end"].forEach(i => $(i).disabled = false);
+  line("t", "Rozhovor beží · najviac " + ((st.rel && st.rel.maxMinut) || 10) + " minút");
+  const q = st.queue.splice(0); q.forEach(posli);
+}
+function eid(){ return "ev_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+function onLive(ev){
+  const t = ev.type;
+  if (t === "session.started") liveReady();
+  else if (t === "session.input_transcript.delta"){
+    if (!st.uLive || st.lastOut) { st.uLive = "u" + (++st.turn); st.ui[st.uLive] = ""; st.lastOut = false; }
+    st.ui[st.uLive] += ev.delta || ""; line("u", st.ui[st.uLive], st.uLive); setStatus("Počúvam…");
+  }
+  else if (t === "session.output_transcript.delta"){
+    if (!st.aLive || !st.lastOut) { st.aLive = "a" + (++st.turn); st.ai[st.aLive] = ""; st.lastOut = true; }
+    st.ai[st.aLive] += ev.delta || ""; line("a", st.ai[st.aLive], st.aLive); $("orb").classList.add("speak"); setStatus("Odpovedá…");
+    clearTimeout(st.speakT); st.speakT = setTimeout(() => { $("orb").classList.remove("speak"); if (!st.ended) setStatus("Počúvam. Hovor."); }, 1200);
+  }
+  else if (t === "session.delegation.created"){ setStatus("Hľadám v údajoch…"); }
+  else if (t === "response.event" && ev.event) onLiveBackend(ev.event);
+  else if (t === "session.closed"){ if (!st.ended){ line("t", "Hlasová služba reláciu ukončila."); stop("openai"); } }
+  else if (t === "error"){ console.warn(ev); line("e", "Chyba hlasovej služby: " + ((ev.error && ev.error.message) || "neznáma")); }
+}
+async function onLiveBackend(e){
+  const t = e.type;
+  if ((t === "response.completed" || t === "response.done") && e.response && e.response.usage){
+    brana("spotreba", { usage: e.response.usage }).then(o => { if (o && o.spotreba) $("sp").textContent = o.spotreba; if (o && o.stop){ line("t", "Mesačný strop hlasu je vyčerpaný."); stop("strop"); } }).catch(() => {});
+    return;
+  }
+  if (t !== "response.output_item.done" || !e.item || e.item.type !== "function_call") return;
+  const c = e.item; if (st.pending.has(c.call_id)) return;
+  st.pending.add(c.call_id); st.tools++; st.bezi = (st.bezi || 0) + 1; setStatus("Hľadám v údajoch…");
+  let args = {}; try { args = JSON.parse(c.arguments || "{}"); } catch (_) {}
+  let out;
+  try { const o = await brana("nastroj", { meno: c.name, args, callId: c.call_id }); out = o ? o.vysledok : '{"chyba":"Brána neodpovedala."}'; }
+  catch (err){ out = JSON.stringify({ chyba: "Brána neodpovedala (" + err.message + "). Povedz to používateľovi; nič sa nezapísalo." }); }
+  if (st.ended) return;
+  st.dc.send(JSON.stringify({ type:"response.item.create", event_id: eid(), item:{ type:"function_call_output", call_id:c.call_id, output: typeof out === "string" ? out : JSON.stringify(out) } }));
+  st.bezi--;
+  if (!st.bezi) st.dc.send(JSON.stringify({ type:"response.create", event_id: eid() }));
 }
 
 function onEvent(ev){
@@ -206,13 +268,21 @@ $("mute").onclick = () => { const m = $("mute").getAttribute("aria-pressed") !==
 $("text").onclick = () => {
   st.textMode = !st.textMode; $("text").setAttribute("aria-pressed", st.textMode); $("text").textContent = st.textMode ? "Prepnúť na hlas" : "Písať namiesto hovorenia";
   $("form").classList.toggle("on", st.textMode); setMic(!st.textMode && $("mute").getAttribute("aria-pressed") !== "true");
-  if (st.dc && st.dc.readyState === "open") st.dc.send(JSON.stringify({ type:"session.update", session:{ type:"realtime", output_modalities:[st.textMode ? "text" : "audio"] } }));
+  if (st.dc && st.dc.readyState === "open" && !(st.rel && st.rel.rezim === "live")) st.dc.send(JSON.stringify({ type:"session.update", session:{ type:"realtime", output_modalities:[st.textMode ? "text" : "audio"] } }));
   if (st.textMode) $("q").focus(); setStatus(st.textMode ? "Textový režim: odpovede píše." : "Počúvam. Hovor.");
 };
 function posli(q){
-  line("u", q); st.dc.send(JSON.stringify({ type:"conversation.item.create", item:{ type:"message", role:"user", content:[{ type:"input_text", text:q }] } })); st.dc.send(JSON.stringify({ type:"response.create" })); setStatus("Rozmýšľam…");
+  line("u", q); st.lastOut = true;
+  if (st.rel && st.rel.rezim === "live"){
+    st.dc.send(JSON.stringify({ type:"response.item.create", event_id: eid(), item:{ type:"message", role:"user", content:[{ type:"input_text", text:q }] } }));
+    st.dc.send(JSON.stringify({ type:"response.create", event_id: eid() }));
+  } else {
+    st.dc.send(JSON.stringify({ type:"conversation.item.create", item:{ type:"message", role:"user", content:[{ type:"input_text", text:q }] } })); st.dc.send(JSON.stringify({ type:"response.create" }));
+  }
+  setStatus("Rozmýšľam…");
 }
-$("form").onsubmit = e => { e.preventDefault(); const q = $("q").value.trim(); if (!q || !st.dc || st.dc.readyState !== "open") return; $("q").value = ""; posli(q); };
+function pripraveny(){ return !!(st.dc && st.dc.readyState === "open" && (!(st.rel && st.rel.rezim === "live") || st.ready)); }
+$("form").onsubmit = e => { e.preventDefault(); const q = $("q").value.trim(); if (!q || !pripraveny()) return; $("q").value = ""; posli(q); };
 $("rychle").onclick = e => {
   const b = e.target.closest("button[data-q]"); if (!b || b.disabled || st.ended) return;
   let q = RYCHLE[b.dataset.q];
@@ -222,12 +292,13 @@ $("rychle").onclick = e => {
       ? "Priprav ma na hovor s obcou " + (k.nazov || "") + (k.okres ? ", okres " + k.okres : "") + (k.ico ? ", IČO " + k.ico : "") + ": starosta, posledný kontakt a výsledok, otvorené príležitosti a výzva, ktorú riešime, platnosť PHRSR a KPSS, čo získali susedné obce a odporúčaný krok."
       : "Priprav ma na hovor s obcou. Opýtaj sa ma, s ktorou, a potom mi povedz: starosta, posledný kontakt a výsledok, otvorené príležitosti a výzva, ktorú riešime, platnosť PHRSR a KPSS, čo získali susedné obce a odporúčaný krok.";
   }
-  if (st.dc && st.dc.readyState === "open") posli(q);
+  if (pripraveny()) posli(q);
   else { st.queue.push(q); if (!st.pc) start(); }
 };
 $("end").onclick = () => stop("pouzivatel");
 function stop(dovod){
   if (st.ended) return; st.ended = true; clearTimeout(st.timer);
+  try { if (st.rel && st.rel.rezim === "live" && st.dc && st.dc.readyState === "open") st.dc.send(JSON.stringify({ type:"session.close", event_id: eid() })); } catch (_) {}
   try { st.dc && st.dc.close(); } catch (_) {} try { st.pc && st.pc.close(); } catch (_) {}
   if (st.mic) st.mic.getTracks().forEach(t => t.stop());
   if (st.audio) st.audio.srcObject = null;
