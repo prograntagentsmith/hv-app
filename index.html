@@ -74,7 +74,7 @@ a{color:var(--accent)}
   </nav>
   <div class="log" id="log" aria-live="polite" aria-label="Prepis rozhovoru"><div class="m t">Tu sa zobrazí prepis rozhovoru. Opýtaj sa na obec, výzvy alebo úlohy.</div></div>
   <form id="form" autocomplete="off"><input id="q" placeholder="Napíš otázku…" aria-label="Otázka"><button class="b" type="submit">Poslať</button></form>
-  <div class="foot"><span id="sp"></span><span>Hlas v tejto verzii len číta. Nič nezapisuje ani neposiela.</span></div>
+  <div class="foot"><span id="sp"></span><span id="rz">Úlohu zapíše až po tvojom „áno, zapíš“. Nič neposiela.</span></div>
 </div>
 <script>
 "use strict";
@@ -146,6 +146,7 @@ async function start(){
   brana("predhrej").catch(() => {});
   $("kto").textContent = (rel.rola === "Gregi" ? "Rola: Gregi" : "Rola: Szabsung") + " · " + rel.relacia;
   $("sp").textContent = rel.spotreba || "";
+  $("rz").textContent = rel.zapis ? "Úlohu zapíše až po tvojom „áno, zapíš“. Nič neposiela." : "Hlas len číta. Nič nezapisuje ani neposiela.";
   setStatus("Povoľ mikrofón…");
   try { st.mic = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } }); }
   catch (e){ $("orb").textContent = "Bez mikrofónu"; return fail("Mikrofón nie je povolený (" + e.name + "). Povoľ ho v nastaveniach prehliadača alebo píš otázky v textovom asistentovi."); }
